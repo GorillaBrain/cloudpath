@@ -202,7 +202,7 @@ Normalized to `0–100` (`0–19` Informational, `20–39` Low, `40–59` Medium
 
 ## 12. Supported AWS Configuration Types
 
-1. Terraform HCL (`.tf`) — `aws_iam_user`, `aws_iam_role`, `aws_iam_group`, `aws_iam_policy`, `aws_s3_bucket`, `aws_instance`, `aws_security_group`, `aws_vpc`, `aws_secretsmanager_secret`, `aws_kms_key`.
+1. Terraform HCL (`.tf`) — `aws_iam_user`, `aws_iam_role`, `aws_iam_group`, `aws_iam_policy`, `aws_s3_bucket`, `aws_instance`, `aws_security_group`, `aws_vpc`, `aws_secretsmanager_secret`, `aws_kms_key`, plus the policies, attachments, group memberships, instance profiles, bucket ACLs/policies and security group rules that link them.
 2. Terraform Plan JSON (`terraform show -json`).
 3. Standalone AWS IAM Policy JSON (`Version`, `Statement`).
 4. Standalone AWS IAM Role Trust Policy JSON (`AssumeRolePolicyDocument`).
@@ -215,6 +215,9 @@ Normalized to `0–100` (`0–19` Informational, `20–39` Low, `40–59` Medium
 
 - **Static Scope**: CloudPath v1.0 evaluates static IAM and resource configurations. It does not ingest live AWS CloudTrail runtime event streams or AWS Organizations Service Control Policies (SCPs) unless included in the uploaded manifest.
 - **Subset of IAM Conditions**: Evaluates `sts:ExternalId`, `aws:MultiFactorAuthPresent`, and `iam:PassedToService`; complex dynamic runtime context keys (such as `aws:PrincipalOrgID` or `aws:SourceVpce`) are flagged with adjusted confidence scores rather than full runtime simulation.
+- **Only What Is in the File**: Uploads are judged on their own contents. Values that depend on another file, module or AWS itself are listed as warnings, not guessed. A single policy has no attack paths, because it doesn't say who holds it or what data exists.
+- **Data Sensitivity**: Buckets and secrets from Terraform are ranked by name (for example `vault`, `pii`, `prod`), so rename-only changes can alter scores.
+- **AWS Config Exports**: Supported by the Python engine only. The hosted site uses the TypeScript engine, which doesn't read them yet.
 - **Provider Focus**: First release prioritizes AWS IAM, S3, EC2, Security Groups, VPC, and Secrets Manager; Azure Entra ID and GCP IAM are planned on the modular provider roadmap.
 
 ---
@@ -230,10 +233,10 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](SECURITY.md).
 ## 15. Testing Instructions
 
 ```bash
-# Run Python Backend Engine & Security Test Suite (9 tests)
+# Run Python Backend Engine & Security Test Suite (42 tests)
 PYTHONPATH=. pytest tests/backend -v
 
-# Run Frontend TypeScript Engine Parity & Security Test Suite (5 tests)
+# Run Frontend TypeScript Engine Parity & Security Test Suite (38 tests)
 npm test
 ```
 

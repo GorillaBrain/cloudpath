@@ -37,6 +37,11 @@ resource "aws_iam_policy" "ci_passrole_policy" {
   })
 }
 
+resource "aws_iam_user_policy_attachment" "ci_passrole" {
+  user       = aws_iam_user.github_actions_runner.name
+  policy_arn = aws_iam_policy.ci_passrole_policy.arn
+}
+
 resource "aws_iam_role" "prod_database_admin" {
   name = "ProdVaultAdminRole"
   assume_role_policy = jsonencode({
@@ -49,14 +54,33 @@ resource "aws_iam_role" "prod_database_admin" {
   })
 }
 
+resource "aws_iam_role_policy" "vault_read" {
+  name = "ReadCustomerVault"
+  role = aws_iam_role.prod_database_admin.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "\${aws_s3_bucket.customer_pii_vault.arn}/*"
+    }]
+  })
+}
+
 resource "aws_s3_bucket" "customer_pii_vault" {
   bucket = "acme-prod-customer-pii-vault"
   acl    = "public-read"
 }
 
 resource "aws_security_group" "public_ssh_sg" {
-  name   = "bastion-world-open-sg"
-  cidr   = "0.0.0.0/0"
+  name = "bastion-world-open-sg"
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
 }`,
   },
   iam_policy_json: {

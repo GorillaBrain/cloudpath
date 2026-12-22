@@ -67,6 +67,12 @@ def _resource_matches(pattern: str, target_resource: str) -> bool:
     return fnmatch.fnmatchcase(t, p)
 
 
+def _resource_fits_action(resource: str, action: str) -> bool:
+    """Can this Resource pattern apply to this action at all? An S3 ARN can't allow iam:PassRole."""
+    parts = resource.split(":")
+    return parts[0] != "arn" or len(parts) < 3 or _action_matches(parts[2], action.split(":")[0])
+
+
 @dataclass
 class EffectivePermissions:
     allowed_actions: list[str] = field(default_factory=list)
@@ -93,15 +99,22 @@ class EffectivePermissions:
         """
         for denied_act, res_list in self.denied_resources.items():
             if _action_matches(denied_act, action):
-                if any(_resource_matches(r, resource) for r in res_list):
+                # "Allowed on anything?" is only ruled out by a Deny that covers everything.
+                if any(r.strip() == "*" if resource == "*" else _resource_matches(r, resource) for r in res_list):
                     return False
 
         for allowed_act, res_list in self.allowed_resources.items():
             if _action_matches(allowed_act, action):
-                if any(_resource_matches(r, resource) for r in res_list):
+                if any(_resource_matches(r, resource) and _resource_fits_action(r, action) for r in res_list):
                     return True
 
         return False
+
+    def is_action_allowed_everywhere(self, action: str) -> bool:
+        return self.is_action_allowed(action) and any(
+            _action_matches(act, action) and any(r.strip() == "*" for r in res_list)
+            for act, res_list in self.allowed_resources.items()
+        )
 
 
 def evaluate_effective_permissions(statements: list[dict[str, Any]]) -> EffectivePermissions:
@@ -139,9 +152,11 @@ def evaluate_effective_permissions(statements: list[dict[str, Any]]) -> Effectiv
                     eff.has_wildcard_resource = True
 
     # Evaluate high-impact capabilities after applying explicit Deny precedence
-    if eff.is_action_allowed("iam:CreateUser") and eff.is_action_allowed("s3:GetObject") and eff.is_action_allowed("ec2:RunInstances"):
+    if all(eff.is_action_allowed_everywhere(a) for a in ("iam:CreateUser", "s3:GetObject", "ec2:RunInstances")):
         eff.is_admin_equivalent = True
-    elif any(a in ADMIN_WILDCARD_ACTIONS for a in eff.allowed_actions) and not eff.explicitly_denied_actions:
+    elif not eff.explicitly_denied_actions and any(
+        r.strip() == "*" for a in ADMIN_WILDCARD_ACTIONS for r in eff.allowed_resources.get(a, [])
+    ):
         eff.is_admin_equivalent = True
 
     eff.can_pass_role = eff.is_action_allowed("iam:PassRole")

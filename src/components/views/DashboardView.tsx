@@ -148,6 +148,20 @@ export function DashboardView() {
         })}
       </div>
 
+      {/* What the importer could not read, so gaps never look like a clean result */}
+      {activeScan.warnings.length > 0 && (
+        <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30">
+          <h2 className="text-sm font-semibold text-amber-200">
+            Not everything could be checked ({activeScan.warnings.length})
+          </h2>
+          <ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-amber-100/90 max-h-40 overflow-y-auto">
+            {activeScan.warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Middle Row: Attack Path Summary Panel + Interactive Graph Preview */}
       <div className="grid lg:grid-cols-12 gap-5">
         {/* Prioritized Attack Paths Summary */}
@@ -170,6 +184,11 @@ export function DashboardView() {
           </div>
 
           <div className="p-4 space-y-3 flex-1 overflow-y-auto max-h-[380px]">
+            {activeScan.attack_paths.length === 0 && (
+              <p className="text-xs text-slate-400">
+                No attack paths were found in this file.
+              </p>
+            )}
             {activeScan.attack_paths.map((path) => {
               const isSelected = selectedAttackPathId === path.id;
               return (

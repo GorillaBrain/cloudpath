@@ -1,0 +1,470 @@
+[
+  {
+    "name": "read-only policy is clean",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\"], \"Resource\": \"arn:aws:s3:::my-notes/*\"}]}",
+    "assets": [
+      "UploadedIAMPolicy"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": "attack paths"
+  },
+  {
+    "name": "single-object Statement is accepted",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Statement\": {\"Effect\": \"Allow\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::my-notes/*\"}}",
+    "assets": [
+      "UploadedIAMPolicy"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "full admin policy only blames the policy",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\"}]}",
+    "assets": [
+      "UploadedIAMPolicy"
+    ],
+    "findings": [
+      "CP-IAM-001:UploadedIAMPolicy",
+      "CP-IAM-002:UploadedIAMPolicy"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "wildcard action on one bucket is not admin",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"arn:aws:s3:::my-notes/*\"}]}",
+    "assets": [
+      "UploadedIAMPolicy"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "PassRole plus Lambda only blames the policy",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"iam:PassRole\", \"lambda:CreateFunction\"], \"Resource\": \"*\"}]}",
+    "assets": [
+      "UploadedIAMPolicy"
+    ],
+    "findings": [
+      "CP-IAM-002:UploadedIAMPolicy"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "service-only trust policy is clean",
+    "source_type": "iam_trust_policy_json",
+    "filename": null,
+    "content": "{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ec2.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+    "assets": [
+      "UploadedTrustPolicy"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "vendor trust without ExternalId is flagged",
+    "source_type": "iam_trust_policy_json",
+    "filename": null,
+    "content": "{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::998877665544:root\"}, \"Action\": \"sts:AssumeRole\"}]}",
+    "assets": [
+      "UploadedTrustPolicy",
+      "arn:aws:iam::998877665544:root"
+    ],
+    "findings": [
+      "CP-TRUST-001:UploadedTrustPolicy"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "vendor trust with ExternalId is clean",
+    "source_type": "iam_trust_policy_json",
+    "filename": null,
+    "content": "{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"998877665544\"}, \"Action\": \"sts:AssumeRole\", \"Condition\": {\"StringEquals\": {\"sts:ExternalId\": \"x1\"}}}]}",
+    "assets": [
+      "UploadedTrustPolicy",
+      "arn:aws:iam::998877665544:root"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "normal EC2 role is clean",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"app\" {\n  name = \"app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_s3_bucket\" \"n\" {\n  bucket = \"my-notes\"\n}\n",
+    "assets": [
+      "app",
+      "my-notes"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "prod/admin in a name grants nothing",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"a\" {\n  name = \"prod-admin-app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\n",
+    "assets": [
+      "prod-admin-app"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "user next to role gets no invented policy",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"app\" {\n  name = \"app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_user\" \"bob\" {\n  name = \"bob\"\n}\nresource \"aws_s3_bucket\" \"v\" {\n  bucket = \"prod-vault\"\n}\n",
+    "assets": [
+      "app",
+      "bob",
+      "prod-vault"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "unattached policy is not given to a user",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_user\" \"bob\" {\n  name = \"bob\"\n}\nresource \"aws_iam_policy\" \"ro\" {\n  name = \"ro\"\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"s3:GetObject\", Resource = \"*\" }] })\n}\nresource \"aws_s3_bucket\" \"v\" {\n  bucket = \"prod-vault\"\n}\n",
+    "assets": [
+      "bob",
+      "prod-vault",
+      "ro"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "unreadable policy warns instead of guessing",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "variable \"p\" {}\nresource \"aws_iam_policy\" \"x\" {\n  name   = \"x\"\n  policy = var.p\n}\n",
+    "assets": [
+      "x"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": "could not be read"
+  },
+  {
+    "name": "deny statements are respected",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_policy\" \"x\" {\n  name = \"x\"\n  policy = jsonencode({ Statement = [\n    { Effect = \"Allow\", Action = [\"iam:PassRole\", \"ec2:RunInstances\"], Resource = \"*\" },\n    { Effect = \"Deny\", Action = \"iam:PassRole\", Resource = \"*\" }, # comment\n  ] })\n}\n",
+    "assets": [
+      "x"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "attached policy gives a real path through references",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "\nlocals { bucket = \"prod-pii-vault\" }\nresource \"aws_iam_user\" \"bob\" { name = \"bob\" }\ndata \"aws_iam_policy_document\" \"read\" {\n  statement {\n    actions   = [\"s3:GetObject\"]\n    resources = [\"${aws_s3_bucket.v.arn}/*\"]\n  }\n}\nresource \"aws_iam_policy\" \"read\" {\n  name   = \"read\"\n  policy = data.aws_iam_policy_document.read.json\n}\nresource \"aws_iam_user_policy_attachment\" \"a\" {\n  user       = aws_iam_user.bob.name\n  policy_arn = aws_iam_policy.read.arn\n}\nresource \"aws_s3_bucket\" \"v\" { bucket = local.bucket }\n",
+    "assets": [
+      "bob",
+      "prod-pii-vault",
+      "read"
+    ],
+    "findings": [],
+    "min_paths": 1,
+    "max_paths": null,
+    "warning": null
+  },
+  {
+    "name": "heredoc role policy is read",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"app\" {\n  name = \"app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_role_policy\" \"p\" {\n  name = \"p\"\n  role = aws_iam_role.app.id\n  policy = <<-EOF\n    {\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}\n  EOF\n}\n",
+    "assets": [
+      "app"
+    ],
+    "findings": [
+      "CP-IAM-001:app"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "AdministratorAccess attachment is flagged",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"app\" {\n  name = \"app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_role_policy_attachment\" \"a\" {\n  role       = aws_iam_role.app.name\n  policy_arn = \"arn:aws:iam::aws:policy/AdministratorAccess\"\n}\n",
+    "assets": [
+      "AdministratorAccess",
+      "app"
+    ],
+    "findings": [
+      "CP-IAM-001:AdministratorAccess",
+      "CP-IAM-001:app",
+      "CP-IAM-002:AdministratorAccess"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "other AWS managed policy warns",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"app\" {\n  name = \"app\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_role_policy_attachment\" \"a\" {\n  role       = aws_iam_role.app.name\n  policy_arn = \"arn:aws:iam::aws:policy/ReadOnlyAccess\"\n}\n",
+    "assets": [
+      "app"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": "ReadOnlyAccess"
+  },
+  {
+    "name": "open egress is not public",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_security_group\" \"s\" {\n  name = \"s\"\n  ingress {\n    from_port = 22\n    to_port = 22\n    protocol = \"tcp\"\n    cidr_blocks = [\"10.0.0.0/8\"]\n  }\n  egress {\n    from_port = 0\n    to_port = 0\n    protocol = \"-1\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n",
+    "assets": [
+      "s"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "open HTTPS is not reported as SSH",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_security_group\" \"s\" {\n  name = \"s\"\n  ingress {\n    from_port = 443\n    to_port = 443\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n  egress {\n    from_port = 0\n    to_port = 0\n    protocol = \"-1\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n",
+    "assets": [
+      "s"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "open SSH range is flagged",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_security_group\" \"s\" {\n  name = \"s\"\n  ingress {\n    from_port = 20\n    to_port = 30\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n  egress {\n    from_port = 0\n    to_port = 0\n    protocol = \"-1\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n",
+    "assets": [
+      "s"
+    ],
+    "findings": [
+      "CP-NET-001:s"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "separate public ACL is flagged",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"site\"\n}\nresource \"aws_s3_bucket_acl\" \"a\" {\n  bucket = aws_s3_bucket.b.id\n  acl    = \"public-read\"\n}\n",
+    "assets": [
+      "site"
+    ],
+    "findings": [
+      "CP-S3-001:site"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "public access block wins over ACL",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"site\"\n}\nresource \"aws_s3_bucket_acl\" \"a\" {\n  bucket = aws_s3_bucket.b.id\n  acl    = \"public-read\"\n}\nresource \"aws_s3_bucket_public_access_block\" \"x\" {\n  bucket = aws_s3_bucket.b.id\n  block_public_acls = true\n  ignore_public_acls = true\n  block_public_policy = true\n  restrict_public_buckets = true\n}\n",
+    "assets": [
+      "site"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "wildcard AWS trust in Terraform is flagged",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"open\" {\n  name = \"open\"\n  assume_role_policy = jsonencode({ Version = \"2012-10-17\", Statement = [{ Effect = \"Allow\", Principal = { AWS = \"*\" }, Action = \"sts:AssumeRole\" }] })\n}\n",
+    "assets": [
+      "Any AWS principal (*)",
+      "open"
+    ],
+    "findings": [
+      "CP-TRUST-001:open"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "Terraform plan JSON uses real documents",
+    "source_type": "terraform_plan_json",
+    "filename": null,
+    "content": "{\"planned_values\": {\"root_module\": {\"resources\": [{\"type\": \"aws_iam_role\", \"name\": \"app\", \"values\": {\"name\": \"prod-app\", \"assume_role_policy\": \"{\\\"Statement\\\": [{\\\"Effect\\\": \\\"Allow\\\", \\\"Principal\\\": {\\\"Service\\\": \\\"ec2.amazonaws.com\\\"}, \\\"Action\\\": \\\"sts:AssumeRole\\\"}]}\"}}], \"child_modules\": [{\"resources\": [{\"type\": \"aws_s3_bucket\", \"name\": \"b\", \"values\": {\"bucket\": \"logs\"}}]}]}}}",
+    "assets": [
+      "logs",
+      "prod-app"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "PassRole limited to one role reaches only that role",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"weak\" {\n  name = \"weak\"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_role\" \"strong\" {\n  name = \"strong\"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_user\" \"ci\" { name = \"ci\" }\nresource \"aws_iam_policy\" \"p\" {\n  name = \"p\"\n  policy = jsonencode({ Statement = [\n    { Effect = \"Allow\", Action = \"iam:PassRole\", Resource = aws_iam_role.weak.arn },\n    { Effect = \"Allow\", Action = \"ec2:RunInstances\", Resource = \"*\" }\n  ] })\n}\nresource \"aws_iam_user_policy_attachment\" \"a\" {\n  user = aws_iam_user.ci.name\n  policy_arn = aws_iam_policy.p.arn\n}\nresource \"aws_iam_role_policy\" \"s\" {\n  role = aws_iam_role.strong.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"s3:GetObject\", Resource = \"${aws_s3_bucket.v.arn}/*\" }] })\n}\nresource \"aws_s3_bucket\" \"v\" { bucket = \"prod-vault\" }\n",
+    "assets": [
+      "ci",
+      "p",
+      "prod-vault",
+      "strong",
+      "weak"
+    ],
+    "findings": [
+      "CP-IAM-002:ci",
+      "CP-IAM-002:p"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "open SSH server with a role leads to the data",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_role\" \"web\" {\n  name = \"web\"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = \"Allow\", Principal = { Service = \"ec2.amazonaws.com\" }, Action = \"sts:AssumeRole\" }] })\n}\nresource \"aws_iam_instance_profile\" \"ip\" {\n  name = \"web-profile\"\n  role = aws_iam_role.web.name\n}\nresource \"aws_security_group\" \"sg\" { name = \"sg\" }\nresource \"aws_security_group_rule\" \"ssh\" {\n  type = \"ingress\"\n  from_port = 22\n  to_port = 22\n  protocol = \"tcp\"\n  cidr_blocks = [\"0.0.0.0/0\"]\n  security_group_id = aws_security_group.sg.id\n}\nresource \"aws_instance\" \"box\" {\n  ami = \"ami-1\"\n  vpc_security_group_ids = [aws_security_group.sg.id]\n  iam_instance_profile = aws_iam_instance_profile.ip.name\n}\nresource \"aws_iam_role_policy\" \"s\" {\n  role = aws_iam_role.web.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"s3:GetObject\", Resource = \"${aws_s3_bucket.v.arn}/*\" }] })\n}\nresource \"aws_s3_bucket\" \"v\" { bucket = \"prod-vault\" }\n",
+    "assets": [
+      "box",
+      "prod-vault",
+      "sg",
+      "web"
+    ],
+    "findings": [
+      "CP-NET-001:sg"
+    ],
+    "min_paths": 1,
+    "max_paths": 1,
+    "warning": null
+  },
+  {
+    "name": "bucket policy open to everyone is flagged",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_s3_bucket\" \"b\" { bucket = \"site\" }\ndata \"aws_iam_policy_document\" \"d\" {\n  statement {\n    actions = [\"s3:GetObject\"]\n    resources = [\"${aws_s3_bucket.b.arn}/*\"]\n    principals {\n      type = \"*\"\n      identifiers = [\"*\"]\n    }\n  }\n}\nresource \"aws_s3_bucket_policy\" \"p\" {\n  bucket = aws_s3_bucket.b.id\n  policy = data.aws_iam_policy_document.d.json\n}\n",
+    "assets": [
+      "site"
+    ],
+    "findings": [
+      "CP-S3-001:site"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "group permissions reach its members",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "resource \"aws_iam_user\" \"bob\" { name = \"bob\" }\nresource \"aws_iam_group\" \"g\" { name = \"devs\" }\nresource \"aws_iam_user_group_membership\" \"m\" {\n  user = aws_iam_user.bob.name\n  groups = [aws_iam_group.g.name]\n}\nresource \"aws_iam_group_policy\" \"p\" {\n  group = aws_iam_group.g.name\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"s3:*\", Resource = \"*\" }] })\n}\nresource \"aws_s3_bucket\" \"v\" { bucket = \"prod-vault\" }\n",
+    "assets": [
+      "bob",
+      "devs",
+      "prod-vault"
+    ],
+    "findings": [],
+    "min_paths": 1,
+    "max_paths": 1,
+    "warning": null
+  },
+  {
+    "name": "conditionals, for loops and looping locals don't break the import",
+    "source_type": "terraform_hcl",
+    "filename": null,
+    "content": "locals {\n  a = local.b\n  b = local.a\n  m = { for k in [\"x\"] : k => upper(k) }\n}\nvariable \"env\" { default = \"dev\" }\nresource \"aws_s3_bucket\" \"b\" {\n  count  = var.env == \"prod\" ? 1 : 0\n  bucket = \"${var.env}-logs\"\n  tags   = merge(local.m, { Name = local.a })\n}\n",
+    "assets": [
+      "dev-logs"
+    ],
+    "findings": [],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": "default value of variable"
+  },
+  {
+    "name": "trust policy pasted as a policy is recognised",
+    "source_type": "iam_policy_json",
+    "filename": null,
+    "content": "{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"sts:AssumeRole\"}]}",
+    "assets": [
+      "Any AWS principal (*)",
+      "UploadedTrustPolicy"
+    ],
+    "findings": [
+      "CP-TRUST-001:UploadedTrustPolicy"
+    ],
+    "min_paths": 0,
+    "max_paths": 0,
+    "warning": null
+  },
+  {
+    "name": "Terraform plan links new resources",
+    "source_type": "terraform_plan_json",
+    "filename": null,
+    "content": "{\"planned_values\": {\"root_module\": {\"resources\": [{\"type\": \"aws_iam_user\", \"name\": \"bob\", \"values\": {\"name\": \"bob\"}}, {\"type\": \"aws_iam_policy\", \"name\": \"p\", \"values\": {\"name\": \"p\", \"policy\": \"{\\\"Statement\\\": [{\\\"Effect\\\": \\\"Allow\\\", \\\"Action\\\": \\\"s3:GetObject\\\", \\\"Resource\\\": \\\"*\\\"}]}\"}}, {\"type\": \"aws_iam_user_policy_attachment\", \"name\": \"a\", \"values\": {\"user\": \"bob\"}}, {\"type\": \"aws_s3_bucket\", \"name\": \"v\", \"values\": {\"bucket\": \"prod-vault\"}}]}}, \"configuration\": {\"root_module\": {\"resources\": [{\"type\": \"aws_iam_user_policy_attachment\", \"name\": \"a\", \"expressions\": {\"policy_arn\": {\"references\": [\"aws_iam_policy.p.arn\", \"aws_iam_policy.p\"]}}}]}}}",
+    "assets": [
+      "bob",
+      "p",
+      "prod-vault"
+    ],
+    "findings": [],
+    "min_paths": 1,
+    "max_paths": 2,
+    "warning": null
+  }
+]

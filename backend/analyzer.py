@@ -27,6 +27,7 @@ from backend.models import (
     SummaryMetrics,
 )
 from backend.iam_evaluator import EffectivePermissions, evaluate_effective_permissions
+from backend.import_assets import principal_arn
 from backend.importer import ParsedEnvironment, parse_cloud_input
 from backend.risk_engine import RiskInputFactors, calculate_risk_score, score_to_severity
 from backend.remediation import MITRE_CLOUD_CATALOG, build_remediation_for_rule
@@ -77,6 +78,44 @@ def _collect_statements_for_asset(
     return stmts
 
 
+def _read_action_for(target: CloudAsset) -> str:
+    """The call that reads this data store."""
+    if target.type == NodeType.S3_BUCKET:
+        return "s3:GetObject"
+    return "kms:Decrypt" if target.service == "kms" else "secretsmanager:GetSecretValue"
+
+
+def _world_rules(asset: CloudAsset) -> list[dict[str, Any]]:
+    return [r for r in asset.network_config.get("ingress_rules") or [] if r.get("cidr") in ("0.0.0.0/0", "::/0")]
+
+
+def _open_admin_ports(asset: CloudAsset) -> list[str]:
+    """Which remote-login ports a security group opens to the whole internet."""
+
+    def covers(r: dict[str, Any], port: int) -> bool:
+        protocol = str(r.get("protocol") or "tcp")
+        if protocol in ("-1", "all"):
+            return True
+        start = r.get("port") if r.get("port") is not None else r.get("from_port")
+        end = r.get("to_port") if r.get("to_port") is not None else start
+        numeric = isinstance(start, (int, float)) and isinstance(end, (int, float))
+        return protocol in ("tcp", "6") and numeric and start <= port <= end
+
+    return [n for n, p in (("SSH", 22), ("RDP", 3389)) if any(covers(r, p) for r in _world_rules(asset))]
+
+
+def _open_ports(asset: CloudAsset) -> list[str]:
+    out = []
+    for r in _world_rules(asset):
+        start = r.get("port") if r.get("port") is not None else r.get("from_port")
+        end = r.get("to_port")
+        if str(r.get("protocol")) == "-1" or start is None:
+            out.append("all ports")
+        else:
+            out.append(f"{r.get('protocol') or 'tcp'}:{start}" + (f"-{end}" if end and end != start else ""))
+    return out
+
+
 def _extract_trust_principals(trust_policy: dict[str, Any] | None) -> tuple[list[str], list[str], bool]:
     """Return (aws_principals, service_principals, has_external_id)."""
     if not trust_policy or not isinstance(trust_policy.get("Statement"), list):
@@ -97,9 +136,9 @@ def _extract_trust_principals(trust_policy: dict[str, Any] | None) -> tuple[list
         elif isinstance(principal, dict):
             aws_p = principal.get("AWS")
             if isinstance(aws_p, str):
-                aws_principals.append(aws_p)
+                aws_principals.append(principal_arn(aws_p))
             elif isinstance(aws_p, list):
-                aws_principals.extend(str(x) for x in aws_p)
+                aws_principals.extend(principal_arn(str(x)) for x in aws_p)
             svc_p = principal.get("Service")
             if isinstance(svc_p, str):
                 service_principals.append(svc_p)
@@ -216,7 +255,8 @@ def build_cloud_graph(
             if pol_eff.can_escalate_via_passrole:
                 for role in roles:
                     _, svc_principals, _ = _extract_trust_principals(role.trust_policy)
-                    if any(s in svc_principals for s in ("ec2.amazonaws.com", "lambda.amazonaws.com")) or not svc_principals:
+                    can_run_compute = any(s in svc_principals for s in ("ec2.amazonaws.com", "lambda.amazonaws.com"))
+                    if can_run_compute and pol_eff.is_action_allowed("iam:PassRole", role.id):
                         add_edge(
                             asset.id,
                             role.id,
@@ -224,7 +264,7 @@ def build_cloud_graph(
                             "iam:PassRole + Compute Execution",
                             EpistemicClass.POTENTIAL_ATTACK_PATH,
                             perms=pol_eff.escalation_primitives,
-                            evidence=f"Policy '{asset.name}' grants {', '.join(pol_eff.escalation_primitives)} on '*', allowing workload attachment of '{role.name}'.",
+                            evidence=f"Policy '{asset.name}' grants {', '.join(pol_eff.escalation_primitives)}, allowing workload attachment of '{role.name}'.",
                             is_escalation=True,
                             weight=1.0,
                         )
@@ -248,7 +288,7 @@ def build_cloud_graph(
 
             # Check if policy grants access to S3 buckets or secrets
             for target in sensitive_targets:
-                req_action = "s3:GetObject" if target.type == NodeType.S3_BUCKET else "secretsmanager:GetSecretValue"
+                req_action = _read_action_for(target)
                 if pol_eff.is_action_allowed(req_action, target.id) or pol_eff.is_action_allowed(req_action, f"{target.id}/*"):
                     add_edge(
                         asset.id,
@@ -316,7 +356,7 @@ def build_cloud_graph(
 
             # Direct resource access from Role/User effective permissions
             for target in sensitive_targets:
-                req_action = "s3:GetObject" if target.type == NodeType.S3_BUCKET else "secretsmanager:GetSecretValue"
+                req_action = _read_action_for(target)
                 if eff.is_action_allowed(req_action, target.id) or eff.is_action_allowed(req_action, f"{target.id}/*"):
                     add_edge(
                         asset.id,
@@ -371,7 +411,7 @@ def build_cloud_graph(
                         etype,
                         "0.0.0.0/0 Public Ingress" if sg.is_public else "Attached Security Group",
                         EpistemicClass.CONFIRMED_CONFIGURATION,
-                        perms=["tcp:22", "tcp:443"] if sg.is_public else [],
+                        perms=_open_ports(sg) if sg.is_public else [],
                         evidence=f"Security group '{sg.name}' exposes '{asset.name}' ({'0.0.0.0/0 world-open ingress' if sg.is_public else 'internal network'}).",
                         weight=0.7,
                     )
@@ -593,7 +633,7 @@ def discover_attack_paths(
                         permissions_involved=all_perms or ["*:*"],
                         attacker_objectives=[
                             f"Exfiltrate sensitive objects or secrets from '{dst_asset.name}'",
-                            "Escalate from initial foothold to privileged production role",
+                            "Escalate from initial foothold to a more privileged role",
                         ],
                         hops=hops,
                         evidence_items=evidence_list,
@@ -671,11 +711,11 @@ def detect_findings(
             rb = calculate_risk_score(
                 RiskInputFactors(
                     exposure_score=70.0,
-                    exposure_reason="Assigned to automation / CI-CD identities used in build pipelines.",
+                    exposure_reason="Usable by any identity that holds this permission.",
                     privilege_score=94.0,
-                    privilege_reason=f"Combines {', '.join(eff.escalation_primitives)} on wildcard resource '*'.",
+                    privilege_reason=f"Combines {', '.join(eff.escalation_primitives)}.",
                     sensitivity_score=92.0,
-                    sensitivity_reason="Allows passing critical production settlement roles to newly spawned EC2/Lambda workloads.",
+                    sensitivity_reason="Allows passing more powerful roles to newly created EC2/Lambda workloads.",
                     reachability_score=90.0,
                     reachability_reason=f"Directly enables {len(path_refs)} multi-hop privilege escalation path(s).",
                     trust_score=88.0,
@@ -697,7 +737,7 @@ def detect_findings(
                     relevant_policy_statement=eff.statements_evaluated[0] if eff.statements_evaluated else {},
                     explanation=f"'{asset.name}' permits {', '.join(eff.escalation_primitives)} on Resource '*', allowing an attacker to attach high-privilege roles to EC2 instances or Lambda functions.",
                     evidence=f"Evaluated primitives: {', '.join(eff.escalation_primitives)} without iam:PassedToService or ARN restrictions.",
-                    potential_impact="Low-privilege CI/CD user can escalate to critical production role and exfiltrate PCI/financial vaults.",
+                    potential_impact="Anyone holding this permission can take on the access of any role they are allowed to pass.",
                     attack_path_Open_refs=path_refs,
                     risk_breakdown=rb,
                     mitre_techniques=[MITRE_CLOUD_CATALOG["T1098.001"], MITRE_CLOUD_CATALOG["T1098.003"]],
@@ -711,7 +751,7 @@ def detect_findings(
             rb = calculate_risk_score(
                 RiskInputFactors(
                     exposure_score=75.0,
-                    exposure_reason="Role is assumable by contractor and external vendor principals.",
+                    exposure_reason="Usable by any identity that holds this permission.",
                     privilege_score=96.0,
                     privilege_reason=f"Permits IAM policy mutation ({', '.join(eff.escalation_primitives)}).",
                     sensitivity_score=94.0,
@@ -735,7 +775,7 @@ def detect_findings(
                     affected_resource_name=asset.name,
                     affected_resource_type=asset.type,
                     relevant_policy_statement=eff.statements_evaluated[0] if eff.statements_evaluated else {},
-                    explanation=f"'{asset.name}' holds {', '.join(eff.escalation_primitives)} on '*', enabling direct privilege escalation to full administrator.",
+                    explanation=f"'{asset.name}' holds {', '.join(eff.escalation_primitives)}, enabling direct privilege escalation to full administrator.",
                     evidence=f"Inline/attached policy allows {', '.join(eff.escalation_primitives)}.",
                     potential_impact="Any principal assuming this role can elevate to full administrative control over the AWS account.",
                     attack_path_Open_refs=path_refs,
@@ -758,7 +798,7 @@ def detect_findings(
                         exposure_score=92.0,
                         exposure_reason=f"Trusts external/wildcard principal ({', '.join(external_or_wildcard)}) without sts:ExternalId.",
                         privilege_score=85.0,
-                        privilege_reason="Trusted role grants downstream access to S3 and IAM operations.",
+                        privilege_reason="Whoever is trusted gets every permission this role has.",
                         sensitivity_score=SENSITIVITY_SCORES.get(asset.sensitivity, 80.0),
                         sensitivity_reason=f"Role '{asset.name}' has {asset.sensitivity.upper()} sensitivity.",
                         reachability_score=95.0,
@@ -831,20 +871,22 @@ def detect_findings(
             )
 
         # Detection Rule 6: World-Open Security Group / Public EC2 with Privileged Role & IMDSv1
-        if asset.type == NodeType.SECURITY_GROUP and asset.is_public:
+        admin_ports = _open_admin_ports(asset) if asset.type == NodeType.SECURITY_GROUP and asset.is_public else []
+        if admin_ports:
+            port_names = " and ".join(admin_ports)
             f_counter += 1
             rb = calculate_risk_score(
                 RiskInputFactors(
                     exposure_score=95.0,
-                    exposure_reason="Allows unrestricted 0.0.0.0/0 ingress on TCP port 22 (SSH) and 443.",
+                    exposure_reason=f"Allows {port_names} from anywhere on the internet (open: {', '.join(_open_ports(asset))}).",
                     privilege_score=78.0,
-                    privilege_reason="Attached to compute instance running with privileged IAM instance profile.",
+                    privilege_reason="Anyone who breaks in gets whatever access the attached machines have.",
                     sensitivity_score=85.0,
-                    sensitivity_reason="Protects production settlement compute workload.",
+                    sensitivity_reason="Guards every machine this security group is attached to.",
                     reachability_score=95.0,
                     reachability_reason=f"Serves as initial network entry point for {len(path_refs)} attack path(s).",
                     trust_score=75.0,
-                    trust_reason="Exposes instance metadata service (IMDSv1) role credentials if workload is breached.",
+                    trust_reason="A breached machine can hand over the credentials of its IAM role.",
                 ),
                 weights=weights,
             )
@@ -852,7 +894,7 @@ def detect_findings(
                 Finding(
                     id=f"FND-{f_counter:03d}",
                     rule_id="CP-NET-001",
-                    title=f"Unrestricted 0.0.0.0/0 SSH Ingress on Security Group ({asset.name})",
+                    title=f"Unrestricted 0.0.0.0/0 {port_names} Ingress on Security Group ({asset.name})",
                     category="Network & Compute Exposure",
                     severity=rb.severity,
                     epistemic_class=EpistemicClass.CONFIRMED_CONFIGURATION,
@@ -860,9 +902,9 @@ def detect_findings(
                     affected_resource_name=asset.name,
                     affected_resource_type=asset.type,
                     relevant_policy_statement=asset.network_config,
-                    explanation=f"Security group '{asset.name}' allows 0.0.0.0/0 on port 22 and is attached to a public EC2 instance with a critical IAM role.",
+                    explanation=f"Security group '{asset.name}' allows {port_names} from anywhere on the internet.",
                     evidence=f"ingress_rules={asset.network_config.get('ingress_rules')}",
-                    potential_impact="Brute-force or service exploitation leads to IMDS credential theft of ProdSettlementInstanceRole.",
+                    potential_impact="Password guessing or an exploit could give an attacker control of attached machines and the credentials of their IAM roles.",
                     attack_path_Open_refs=path_refs,
                     risk_breakdown=rb,
                     mitre_techniques=[MITRE_CLOUD_CATALOG["T1190"], MITRE_CLOUD_CATALOG["T1530"]],
@@ -884,7 +926,7 @@ def detect_findings(
                     privilege_score=85.0 if eff.is_admin_equivalent else 60.0,
                     privilege_reason="Retains active policy attachments without credential rotation.",
                     sensitivity_score=75.0,
-                    sensitivity_reason="Can traverse to production resources if leaked.",
+                    sensitivity_reason="Can reach everything this user has access to if leaked.",
                     reachability_score=80.0,
                     reachability_reason=f"Originates {len(path_refs)} potential attack path(s).",
                     trust_score=60.0,

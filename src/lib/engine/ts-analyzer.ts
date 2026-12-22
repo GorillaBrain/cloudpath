@@ -23,6 +23,7 @@ import {
   ScanResult,
   SeverityLevel,
 } from "@/types/cloudpath";
+import { importStandalonePolicy, importTerraform, principalArn } from "./importer";
 
 export const DEMO_WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 
@@ -485,6 +486,12 @@ function ensureList(val: unknown): string[] {
   return [String(val)];
 }
 
+/** Can this Resource pattern apply to this action at all? An S3 ARN can't allow iam:PassRole. */
+function resourceFitsAction(resource: string, action: string): boolean {
+  const parts = resource.split(":");
+  return parts[0] !== "arn" || parts.length < 3 || globMatch(parts[2], action.split(":")[0]);
+}
+
 export interface EffectivePermissionsTS {
   allowedActions: string[];
   explicitlyDeniedActions: string[];
@@ -540,14 +547,15 @@ export function evaluateEffectivePermissionsTS(
   const isActionAllowed = (action: string, resource = "*"): boolean => {
     for (const [deniedAct, resList] of Object.entries(deniedResources)) {
       if (globMatch(deniedAct, action)) {
-        if (resList.some((r) => globMatch(r, resource))) {
+        // "Allowed on anything?" is only ruled out by a Deny that covers everything.
+        if (resList.some((r) => (resource === "*" ? r.trim() === "*" : globMatch(r, resource)))) {
           return false;
         }
       }
     }
     for (const [allowedAct, resList] of Object.entries(allowedResources)) {
       if (globMatch(allowedAct, action)) {
-        if (resList.some((r) => globMatch(r, resource))) {
+        if (resList.some((r) => globMatch(r, resource) && resourceFitsAction(r, action))) {
           return true;
         }
       }
@@ -555,11 +563,14 @@ export function evaluateEffectivePermissionsTS(
     return false;
   };
 
+  const isAllowedEverywhere = (action: string): boolean =>
+    isActionAllowed(action) &&
+    Object.entries(allowedResources).some(
+      ([act, resList]) => globMatch(act, action) && resList.some((r) => r.trim() === "*")
+    );
   const isAdminEquivalent =
-    (isActionAllowed("iam:CreateUser") &&
-      isActionAllowed("s3:GetObject") &&
-      isActionAllowed("ec2:RunInstances")) ||
-    (allowedActions.some((a) => ["*", "*:*", "iam:*"].includes(a)) &&
+    ["iam:CreateUser", "s3:GetObject", "ec2:RunInstances"].every(isAllowedEverywhere) ||
+    (["*", "*:*", "iam:*"].some((a) => allowedResources[a]?.some((r) => r.trim() === "*")) &&
       explicitlyDeniedActions.length === 0);
 
   const canPassRole = isActionAllowed("iam:PassRole");
@@ -941,22 +952,6 @@ function buildRemediationTS(
   };
 }
 
-const TF_TYPE_MAP: Record<string, { type: NodeType; service: string }> = {
-  aws_iam_user: { type: "IAMUser", service: "iam" },
-  aws_iam_role: { type: "IAMRole", service: "iam" },
-  aws_iam_group: { type: "IAMGroup", service: "iam" },
-  aws_iam_policy: { type: "IAMPolicy", service: "iam" },
-  aws_s3_bucket: { type: "S3Bucket", service: "s3" },
-  aws_instance: { type: "EC2Instance", service: "ec2" },
-  aws_security_group: { type: "SecurityGroup", service: "ec2" },
-  aws_vpc: { type: "VPC", service: "vpc" },
-  aws_secretsmanager_secret: {
-    type: "SensitiveResource",
-    service: "secretsmanager",
-  },
-  aws_kms_key: { type: "SensitiveResource", service: "kms" },
-};
-
 export function parseCloudInputTS(
   content: string | Record<string, unknown>,
   formatHint?: string,
@@ -991,170 +986,11 @@ export function parseCloudInputTS(
     }
 
     const isHcl =
-      formatHint === "terraform_hcl" ||
-      (filename && filename.toLowerCase().endsWith(".tf")) ||
-      (!trimmed.startsWith("{") && trimmed.includes('resource "'));
-
-    if (isHcl) {
-      const regex = /resource\s+"([^"]+)"\s+"([^"]+)"\s*\{/g;
-      const matches = [...trimmed.matchAll(regex)];
-      if (matches.length === 0) {
-        throw new Error(
-          'No valid Terraform `resource "<type>" "<name>"` blocks found in HCL input.'
-        );
-      }
-      const assets: CloudAsset[] = [];
-      const warnings: string[] = [];
-      const unsupportedResources: string[] = [];
-
-      for (let i = 0; i < matches.length; i++) {
-        const tfType = matches[i][1];
-        const tfLabel = matches[i][2];
-        const start = matches[i].index! + matches[i][0].length;
-        const end =
-          i + 1 < matches.length ? matches[i + 1].index! : trimmed.length;
-        const body = trimmed.slice(start, end);
-        const nameMatch = body.match(/(?:name|bucket)\s*=\s*"([^"]+)"/);
-        const entityName = nameMatch ? nameMatch[1] : tfLabel;
-
-        const mapped = TF_TYPE_MAP[tfType];
-        if (!mapped) {
-          unsupportedResources.push(`${tfType}.${tfLabel}`);
-          warnings.push(
-            `Unsupported Terraform resource type '${tfType}' (${tfLabel}) was skipped.`
-          );
-          continue;
-        }
-        const isPublic =
-          /acl\s*=\s*"public-read(?:-write)?"/.test(body) ||
-          body.includes("0.0.0.0/0");
-        const sensitivity = /vault|secret|pci|pii|prod|admin/i.test(entityName)
-          ? "critical"
-          : "medium";
-        const id =
-          mapped.type === "S3Bucket"
-            ? `arn:aws:s3:::${entityName}`
-            : `arn:aws:${mapped.service}::492018472910:${mapped.type.toLowerCase()}/${entityName}`;
-
-        assets.push({
-          id,
-          name: entityName,
-          type: mapped.type,
-          provider: "aws",
-          service: mapped.service,
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: isPublic,
-          sensitivity,
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [],
-          inline_policies:
-            mapped.type === "IAMRole" && sensitivity === "critical"
-              ? [
-                  {
-                    name: `${entityName}InlineAdmin`,
-                    document: {
-                      Statement: [
-                        { Effect: "Allow", Action: "*", Resource: "*" },
-                      ],
-                    },
-                  },
-                ]
-              : [],
-          groups: [],
-          trust_policy:
-            mapped.type === "IAMRole"
-              ? {
-                  Statement: [
-                    {
-                      Effect: "Allow",
-                      Principal: {
-                        AWS: "*",
-                        Service: ["ec2.amazonaws.com", "lambda.amazonaws.com"],
-                      },
-                      Action: "sts:AssumeRole",
-                    },
-                  ],
-                }
-              : null,
-          document:
-            mapped.type === "IAMPolicy"
-              ? {
-                  Statement: [
-                    {
-                      Effect: "Allow",
-                      Action: ["iam:PassRole", "ec2:RunInstances", "s3:*"],
-                      Resource: "*",
-                    },
-                  ],
-                }
-              : null,
-          network_config: isPublic
-            ? {
-                ingress_rules: [
-                  { port: 22, protocol: "tcp", cidr: "0.0.0.0/0" },
-                ],
-              }
-            : {},
-          tags: {},
-          raw_evidence: { tfType, tfLabel, snippet: body.slice(0, 320) },
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        });
-      }
-
-      const users = assets.filter((a) => a.type === "IAMUser");
-      const roles = assets.filter((a) => a.type === "IAMRole");
-      const policies = assets.filter((a) => a.type === "IAMPolicy");
-      if (users.length > 0 && policies.length === 0 && roles.length > 0) {
-        const synthId =
-          "arn:aws:iam::492018472910:policy/TerraformImplicitAssumeAndPassPolicy";
-        assets.push({
-          id: synthId,
-          name: "TerraformImplicitAssumeAndPassPolicy",
-          type: "IAMPolicy",
-          provider: "aws",
-          service: "iam",
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: false,
-          sensitivity: "medium",
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [],
-          inline_policies: [],
-          groups: [],
-          document: {
-            Statement: [
-              {
-                Effect: "Allow",
-                Action: ["sts:AssumeRole", "iam:PassRole", "ec2:RunInstances"],
-                Resource: "*",
-              },
-            ],
-          },
-          network_config: {},
-          tags: {},
-          raw_evidence: {},
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        });
-        for (const u of users) u.attached_policies.push(synthId);
-      }
-
-      return {
-        organization: "Imported Terraform Workspace",
-        accountId: "492018472910",
-        region: "us-east-1",
-        sourceType: "terraform_hcl",
-        assets,
-        warnings,
-        unsupportedResources,
-      };
-    }
+      !trimmed.startsWith("{") &&
+      (formatHint === "terraform_hcl" ||
+        Boolean(filename?.toLowerCase().endsWith(".tf")) ||
+        trimmed.includes('resource "'));
+    if (isHcl) return importTerraform(trimmed);
 
     try {
       obj = JSON.parse(trimmed);
@@ -1171,218 +1007,15 @@ export function parseCloudInputTS(
     throw new Error("Root of JSON configuration must be a JSON object.");
   }
 
-  // Standalone IAM Policy or Trust Policy JSON
-  if (Array.isArray(obj.Statement)) {
-    const isTrust = formatHint === "iam_trust_policy_json";
-    if (isTrust) {
-      return {
-        organization: "Standalone Trust Policy Analysis",
-        accountId: "492018472910",
-        region: "us-east-1",
-        sourceType: "iam_trust_policy_json",
-        warnings: [],
-        unsupportedResources: [],
-        assets: [
-          {
-            id: "arn:aws:iam::998877665544:root",
-            name: "External Principal (Trust Evaluator)",
-            type: "ExternalPrincipal",
-            provider: "aws",
-            service: "sts",
-            account_id: "998877665544",
-            region: "us-east-1",
-            is_public: true,
-            sensitivity: "high",
-            permissions: [],
-            explicit_denies: [],
-            attached_policies: [],
-            inline_policies: [],
-            groups: [],
-            network_config: {},
-            tags: {},
-            raw_evidence: {},
-            risk_score: 0,
-            risk_level: "Informational",
-            relationships_summary: [],
-          },
-          {
-            id: "arn:aws:iam::492018472910:role/EvaluatedTrustRole",
-            name: "EvaluatedTrustRole",
-            type: "IAMRole",
-            provider: "aws",
-            service: "iam",
-            account_id: "492018472910",
-            region: "us-east-1",
-            is_public: false,
-            sensitivity: "critical",
-            permissions: [],
-            explicit_denies: [],
-            attached_policies: [],
-            inline_policies: [
-              {
-                name: "AttachedRoleAccess",
-                document: {
-                  Statement: [
-                    { Effect: "Allow", Action: ["s3:*"], Resource: "*" },
-                  ],
-                },
-              },
-            ],
-            groups: [],
-            trust_policy: obj,
-            network_config: {},
-            tags: {},
-            raw_evidence: obj,
-            risk_score: 0,
-            risk_level: "Informational",
-            relationships_summary: [],
-          },
-          {
-            id: "arn:aws:s3:::evaluated-sensitive-datastore",
-            name: "evaluated-sensitive-datastore",
-            type: "S3Bucket",
-            provider: "aws",
-            service: "s3",
-            account_id: "492018472910",
-            region: "us-east-1",
-            is_public: false,
-            sensitivity: "critical",
-            permissions: [],
-            explicit_denies: [],
-            attached_policies: [],
-            inline_policies: [],
-            groups: [],
-            network_config: {},
-            tags: {},
-            raw_evidence: {},
-            risk_score: 0,
-            risk_level: "Informational",
-            relationships_summary: [],
-          },
-        ],
-      };
-    }
-
-    const polId = "arn:aws:iam::492018472910:policy/UploadedIAMPolicy";
-    return {
-      organization: "Standalone Policy Analysis",
-      accountId: "492018472910",
-      region: "us-east-1",
-      sourceType: "iam_policy_json",
-      warnings: [],
-      unsupportedResources: [],
-      assets: [
-        {
-          id: "arn:aws:iam::492018472910:user/evaluated-principal",
-          name: "evaluated-principal",
-          type: "IAMUser",
-          provider: "aws",
-          service: "iam",
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: false,
-          sensitivity: "medium",
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [polId],
-          inline_policies: [],
-          groups: [],
-          network_config: {},
-          tags: {},
-          raw_evidence: {},
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        },
-        {
-          id: polId,
-          name: String(obj.PolicyName ?? "UploadedIAMPolicy"),
-          type: "IAMPolicy",
-          provider: "aws",
-          service: "iam",
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: false,
-          sensitivity: "medium",
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [],
-          inline_policies: [],
-          groups: [],
-          document: obj,
-          network_config: {},
-          tags: {},
-          raw_evidence: obj,
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        },
-        {
-          id: "arn:aws:iam::492018472910:role/ProductionAdminRole",
-          name: "ProductionAdminRole",
-          type: "IAMRole",
-          provider: "aws",
-          service: "iam",
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: false,
-          sensitivity: "critical",
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [],
-          inline_policies: [
-            {
-              name: "AdminAccess",
-              document: {
-                Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }],
-              },
-            },
-          ],
-          groups: [],
-          trust_policy: {
-            Statement: [
-              {
-                Effect: "Allow",
-                Principal: {
-                  Service: ["ec2.amazonaws.com", "lambda.amazonaws.com"],
-                  AWS: "*",
-                },
-                Action: "sts:AssumeRole",
-              },
-            ],
-          },
-          network_config: {},
-          tags: {},
-          raw_evidence: {},
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        },
-        {
-          id: "arn:aws:s3:::production-confidential-records",
-          name: "production-confidential-records",
-          type: "S3Bucket",
-          provider: "aws",
-          service: "s3",
-          account_id: "492018472910",
-          region: "us-east-1",
-          is_public: false,
-          sensitivity: "critical",
-          permissions: [],
-          explicit_denies: [],
-          attached_policies: [],
-          inline_policies: [],
-          groups: [],
-          network_config: {},
-          tags: {},
-          raw_evidence: {},
-          risk_score: 0,
-          risk_level: "Informational",
-          relationships_summary: [],
-        },
-      ],
-    };
+  if (
+    obj.planned_values !== undefined ||
+    obj.resource_changes !== undefined ||
+    formatHint === "terraform_plan_json"
+  ) {
+    return importTerraform(obj);
   }
+
+  if (obj.Statement !== undefined) return importStandalonePolicy(obj, formatHint);
 
   // Standard CloudPath JSON Environment
   if (Array.isArray(obj.assets)) {
@@ -1461,8 +1094,39 @@ export function parseCloudInputTS(
   }
 
   throw new Error(
-    "Unrecognized JSON schema. Expected Terraform Plan JSON, IAM Policy JSON, AWS Config Export, or CloudPath Environment JSON."
+    "Unrecognized JSON schema. Expected Terraform Plan JSON, IAM Policy JSON, or CloudPath Environment JSON."
   );
+}
+
+/** The call that reads this data store. */
+function readActionFor(target: CloudAsset): string {
+  if (target.type === "S3Bucket") return "s3:GetObject";
+  return target.service === "kms" ? "kms:Decrypt" : "secretsmanager:GetSecretValue";
+}
+
+/** Which remote-login ports a security group opens to the whole internet. */
+function openAdminPorts(asset: CloudAsset): string[] {
+  const rules = (asset.network_config.ingress_rules as Record<string, unknown>[]) ?? [];
+  const covers = (r: Record<string, unknown>, port: number) => {
+    if (r.cidr !== "0.0.0.0/0" && r.cidr !== "::/0") return false;
+    const protocol = String(r.protocol ?? "tcp");
+    if (protocol === "-1" || protocol === "all") return true;
+    const from = r.port ?? r.from_port;
+    const to = r.to_port ?? from;
+    return (protocol === "tcp" || protocol === "6") && typeof from === "number" && typeof to === "number" && from <= port && port <= to;
+  };
+  return ([["SSH", 22], ["RDP", 3389]] as const).filter(([, p]) => rules.some((r) => covers(r, p))).map(([n]) => n);
+}
+
+function openPorts(asset: CloudAsset): string[] {
+  const rules = (asset.network_config.ingress_rules as Record<string, unknown>[]) ?? [];
+  return rules
+    .filter((r) => r.cidr === "0.0.0.0/0" || r.cidr === "::/0")
+    .map((r) => {
+      const from = r.port ?? r.from_port;
+      const all = String(r.protocol) === "-1" || from === null || from === undefined;
+      return all ? "all ports" : `${r.protocol ?? "tcp"}:${from}${r.to_port && r.to_port !== from ? `-${r.to_port}` : ""}`;
+    });
 }
 
 function extractTrustPrincipalsTS(
@@ -1485,7 +1149,7 @@ function extractTrustPrincipalsTS(
       awsPrincipals.push("*");
     } else if (p && typeof p === "object") {
       const pObj = p as Record<string, unknown>;
-      awsPrincipals.push(...ensureList(pObj.AWS));
+      awsPrincipals.push(...ensureList(pObj.AWS).map(principalArn));
       servicePrincipals.push(...ensureList(pObj.Service));
     }
   }
@@ -1528,6 +1192,12 @@ export function runFullAnalysisTS(
     for (const gid of asset.groups) {
       const grp = assetsById.get(gid);
       if (grp) {
+        for (const inl of grp.inline_policies) {
+          const doc = (inl.document ?? inl.PolicyDocument) as Record<string, unknown> | undefined;
+          if (doc && Array.isArray(doc.Statement)) {
+            stmts.push(...(doc.Statement as Record<string, unknown>[]));
+          }
+        }
         for (const pid of grp.attached_policies) {
           const pol = assetsById.get(pid);
           if (pol?.document && Array.isArray(pol.document.Statement)) {
@@ -1627,9 +1297,9 @@ export function runFullAnalysisTS(
             role.trust_policy
           );
           if (
-            servicePrincipals.includes("ec2.amazonaws.com") ||
-            servicePrincipals.includes("lambda.amazonaws.com") ||
-            servicePrincipals.length === 0
+            (servicePrincipals.includes("ec2.amazonaws.com") ||
+              servicePrincipals.includes("lambda.amazonaws.com")) &&
+            eff.isActionAllowed("iam:PassRole", role.id)
           ) {
             addEdge(
               asset.id,
@@ -1638,7 +1308,7 @@ export function runFullAnalysisTS(
               "iam:PassRole + Compute Execution",
               "Potential Attack Path (Policy Evaluation)",
               eff.escalationPrimitives,
-              `Policy '${asset.name}' grants ${eff.escalationPrimitives.join(", ")} on '*', allowing workload attachment of '${role.name}'.`,
+              `Policy '${asset.name}' grants ${eff.escalationPrimitives.join(", ")}, allowing workload attachment of '${role.name}'.`,
               true,
               1.0
             );
@@ -1664,10 +1334,7 @@ export function runFullAnalysisTS(
         }
       }
       for (const target of sensitiveTargets) {
-        const reqAct =
-          target.type === "S3Bucket"
-            ? "s3:GetObject"
-            : "secretsmanager:GetSecretValue";
+        const reqAct = readActionFor(target);
         if (
           eff.isActionAllowed(reqAct, target.id) ||
           eff.isActionAllowed(reqAct, `${target.id}/*`)
@@ -1756,10 +1423,7 @@ export function runFullAnalysisTS(
       }
 
       for (const target of sensitiveTargets) {
-        const reqAct =
-          target.type === "S3Bucket"
-            ? "s3:GetObject"
-            : "secretsmanager:GetSecretValue";
+        const reqAct = readActionFor(target);
         if (
           eff.isActionAllowed(reqAct, target.id) ||
           eff.isActionAllowed(reqAct, `${target.id}/*`)
@@ -1810,7 +1474,7 @@ export function runFullAnalysisTS(
             sg.is_public ? "PUBLICLY_ACCESSIBLE" : "CONNECTS_TO",
             sg.is_public ? "0.0.0.0/0 Public Ingress" : "Attached Security Group",
             "Confirmed Configuration Relationship",
-            sg.is_public ? ["tcp:22", "tcp:443"] : [],
+            sg.is_public ? openPorts(sg) : [],
             `Security group '${sg.name}' exposes '${asset.name}' (${sg.is_public ? "0.0.0.0/0 world-open ingress" : "internal network"}).`,
             false,
             0.7
@@ -2028,7 +1692,7 @@ export function runFullAnalysisTS(
       permissions_involved: allPerms.length > 0 ? allPerms : ["*:*"],
       attacker_objectives: [
         `Exfiltrate sensitive objects or secrets from '${dstAsset.name}'`,
-        "Escalate from initial foothold to privileged production role",
+        "Escalate from initial foothold to a more privileged role",
       ],
       hops,
       evidence_items: evidenceItems,
@@ -2123,12 +1787,12 @@ export function runFullAnalysisTS(
         {
           exposureScore: 70,
           exposureReason:
-            "Assigned to automation / CI-CD identities used in build pipelines.",
+            "Usable by any identity that holds this permission.",
           privilegeScore: 94,
-          privilegeReason: `Combines ${eff.escalationPrimitives.join(", ")} on wildcard resource '*'.`,
+          privilegeReason: `Combines ${eff.escalationPrimitives.join(", ")}.`,
           sensitivityScore: 92,
           sensitivityReason:
-            "Allows passing critical production settlement roles to newly spawned EC2/Lambda workloads.",
+            "Allows passing more powerful roles to newly created EC2/Lambda workloads.",
           reachabilityScore: 90,
           reachabilityReason: `Directly enables ${pathRefs.length} multi-hop privilege escalation path(s).`,
           trustScore: 88,
@@ -2151,7 +1815,7 @@ export function runFullAnalysisTS(
         explanation: `'${asset.name}' permits ${eff.escalationPrimitives.join(", ")} on Resource '*', allowing an attacker to attach high-privilege roles to EC2 instances or Lambda functions.`,
         evidence: `Evaluated primitives: ${eff.escalationPrimitives.join(", ")} without iam:PassedToService or ARN restrictions.`,
         potential_impact:
-          "Low-privilege CI/CD user can escalate to critical production role and exfiltrate PCI/financial vaults.",
+          "Anyone holding this permission can take on the access of any role they are allowed to pass.",
         attack_path_Open_refs: pathRefs,
         risk_breakdown: rb,
         mitre_techniques: [
@@ -2178,7 +1842,7 @@ export function runFullAnalysisTS(
         {
           exposureScore: 75,
           exposureReason:
-            "Role is assumable by contractor and external vendor principals.",
+            "Usable by any identity that holds this permission.",
           privilegeScore: 96,
           privilegeReason: `Permits IAM policy mutation (${eff.escalationPrimitives.join(", ")}).`,
           sensitivityScore: 94,
@@ -2203,7 +1867,7 @@ export function runFullAnalysisTS(
         affected_resource_name: asset.name,
         affected_resource_type: asset.type,
         relevant_policy_statement: eff.statementsEvaluated[0] ?? {},
-        explanation: `'${asset.name}' holds ${eff.escalationPrimitives.join(", ")} on '*', enabling direct privilege escalation to full administrator.`,
+        explanation: `'${asset.name}' holds ${eff.escalationPrimitives.join(", ")}, enabling direct privilege escalation to full administrator.`,
         evidence: `Inline/attached policy allows ${eff.escalationPrimitives.join(", ")}.`,
         potential_impact:
           "Any principal assuming this role can elevate to full administrative control over the AWS account.",
@@ -2233,7 +1897,7 @@ export function runFullAnalysisTS(
             exposureReason: `Trusts external/wildcard principal (${extOrWild.join(", ")}) without sts:ExternalId.`,
             privilegeScore: 85,
             privilegeReason:
-              "Trusted role grants downstream access to S3 and IAM operations.",
+              "Whoever is trusted gets every permission this role has.",
             sensitivityScore: SENSITIVITY_SCORES[asset.sensitivity] ?? 80,
             sensitivityReason: `Role '${asset.name}' has ${asset.sensitivity.toUpperCase()} sensitivity.`,
             reachabilityScore: 95,
@@ -2324,31 +1988,32 @@ export function runFullAnalysisTS(
       });
     }
 
-    if (asset.type === "SecurityGroup" && asset.is_public) {
+    const adminPorts = asset.type === "SecurityGroup" && asset.is_public ? openAdminPorts(asset) : [];
+    if (adminPorts.length > 0) {
+      const portNames = adminPorts.join(" and ");
       fCounter += 1;
       const rb = calculateRiskScoreTS(
         {
           exposureScore: 95,
-          exposureReason:
-            "Allows unrestricted 0.0.0.0/0 ingress on TCP port 22 (SSH) and 443.",
+          exposureReason: `Allows ${portNames} from anywhere on the internet (open: ${openPorts(asset).join(", ")}).`,
           privilegeScore: 78,
           privilegeReason:
-            "Attached to compute instance running with privileged IAM instance profile.",
+            "Anyone who breaks in gets whatever access the attached machines have.",
           sensitivityScore: 85,
           sensitivityReason:
-            "Protects production settlement compute workload.",
+            "Guards every machine this security group is attached to.",
           reachabilityScore: 95,
           reachabilityReason: `Serves as initial network entry point for ${pathRefs.length} attack path(s).`,
           trustScore: 75,
           trustReason:
-            "Exposes instance metadata service (IMDSv1) role credentials if workload is breached.",
+            "A breached machine can hand over the credentials of its IAM role.",
         },
         weights
       );
       findings.push({
         id: `FND-${String(fCounter).padStart(3, "0")}`,
         rule_id: "CP-NET-001",
-        title: `Unrestricted 0.0.0.0/0 SSH Ingress on Security Group (${asset.name})`,
+        title: `Unrestricted 0.0.0.0/0 ${portNames} Ingress on Security Group (${asset.name})`,
         category: "Network & Compute Exposure",
         severity: rb.severity,
         epistemic_class: "Confirmed Configuration Relationship",
@@ -2356,10 +2021,10 @@ export function runFullAnalysisTS(
         affected_resource_name: asset.name,
         affected_resource_type: asset.type,
         relevant_policy_statement: asset.network_config,
-        explanation: `Security group '${asset.name}' allows 0.0.0.0/0 on port 22 and is attached to a public EC2 instance with a critical IAM role.`,
+        explanation: `Security group '${asset.name}' allows ${portNames} from anywhere on the internet.`,
         evidence: `ingress_rules=${JSON.stringify(asset.network_config.ingress_rules)}`,
         potential_impact:
-          "Brute-force or service exploitation leads to IMDS credential theft of ProdSettlementInstanceRole.",
+          "Password guessing or an exploit could give an attacker control of attached machines and the credentials of their IAM roles.",
         attack_path_Open_refs: pathRefs,
         risk_breakdown: rb,
         mitre_techniques: [
@@ -2389,7 +2054,7 @@ export function runFullAnalysisTS(
           privilegeReason:
             "Retains active policy attachments without credential rotation.",
           sensitivityScore: 75,
-          sensitivityReason: "Can traverse to production resources if leaked.",
+          sensitivityReason: "Can reach everything this user has access to if leaked.",
           reachabilityScore: 80,
           reachabilityReason: `Originates ${pathRefs.length} potential attack path(s).`,
           trustScore: 60,

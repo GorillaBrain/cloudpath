@@ -2,6 +2,20 @@
 
 All notable changes to **CloudPath** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Uploads no longer get invented users, roles, buckets, permissions or trust added to them. Findings now come only from the uploaded file.
+- Terraform policies are now read (`jsonencode`, heredocs, `aws_iam_policy_document`, locals, references and attachments) instead of guessed from resource names.
+- Permissions limited to one resource are no longer reported as full admin access.
+- `iam:PassRole` paths now need a role that EC2 or Lambda can use. This removes 8 false paths from the Northstar demo (32 to 24).
+- Open web ports are no longer reported as open SSH, and findings no longer quote names from the demo.
+
+### Added
+- Terraform Plan JSON in the TypeScript engine.
+- Dashboard notice listing anything the importer could not read.
+- Shared import test cases that run against both engines.
+
 ## [1.0.0] — 2026-11-10
 
 ### Added
